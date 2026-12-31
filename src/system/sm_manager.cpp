@@ -97,8 +97,10 @@ void SmManager::open_db(const std::string& db_name) {
 
     for (auto& [table_name, table_info] : db_.tabs_) {
         fhs_[table_name] = rm_manager_->open_file(table_name);
-        // fhs_.emplace(table_name, rm_manager_->open_file(table_name));
-        /* 这里要后续要加上索引 */
+        for (const auto &index : table_info.indexes) {
+            auto name = ix_manager_->get_index_name(table_name, index.cols);
+            ihs_[name] = ix_manager_->open_index(table_name, index.cols);
+        }
     }
     return ;
 }
@@ -117,6 +119,8 @@ void SmManager::flush_meta() {
  */
 void SmManager::close_db() {
     flush_meta();
+    for (auto &entry : ihs_) ix_manager_->close_index(entry.second.get());
+    ihs_.clear();
     for (auto& fh : fhs_) {
         rm_manager_->close_file(fh.second.get());
     }
@@ -217,7 +221,8 @@ void SmManager::drop_table(const std::string& tab_name, Context* context) {
         throw TableNotFoundError(tab_name);
     }
     
-    /* 这里记得后面加上删除索引的操作 */
+    auto &indexes = db_.get_table(tab_name).indexes;
+    while (!indexes.empty()) drop_index(tab_name, indexes.back().cols, context);
     if (fhs_.count(tab_name)) {
         rm_manager_->close_file(fhs_[tab_name].get());
         fhs_.erase(tab_name);
@@ -235,7 +240,40 @@ void SmManager::drop_table(const std::string& tab_name, Context* context) {
  * @param {Context*} context
  */
 void SmManager::create_index(const std::string& tab_name, const std::vector<std::string>& col_names, Context* context) {
-    
+    auto &tab = db_.get_table(tab_name);
+    if (tab.is_index(col_names)) throw IndexExistsError(tab_name, col_names);
+    IndexMeta index{tab_name, 0, static_cast<int>(col_names.size()), {}};
+    for (const auto &name : col_names) {
+        auto &col = *tab.get_col(name);
+        index.cols.push_back(col);
+        index.col_tot_len += col.len;
+    }
+    if (index.col_tot_len <= 0 || index.col_tot_len > IX_MAX_COL_LEN)
+        throw InvalidColLengthError(index.col_tot_len);
+
+    auto name = ix_manager_->get_index_name(tab_name, col_names);
+    auto fh = fhs_.at(tab_name).get();
+    ix_manager_->create_index(tab_name, index.cols);
+    std::unique_ptr<IxIndexHandle> ih;
+    try {
+        ih = ix_manager_->open_index(tab_name, index.cols);
+        for (RmScan scan(fh); !scan.is_end(); scan.next()) {
+            auto record = fh->get_record(scan.rid(), context);
+            auto key = index.make_key(record->data);
+            if (ih->insert_entry(key.data(), scan.rid(), context ? context->txn_ : nullptr) < 0)
+                throw RMDBError("Duplicate index key");
+        }
+    } catch (...) {
+        if (ih) ix_manager_->close_index(ih.get());
+        ix_manager_->destroy_index(tab_name, index.cols);
+        throw;
+    }
+    // Outside an open database the caller owns subsequent opens.
+    if (db_.name_.empty()) ix_manager_->close_index(ih.get());
+    else ihs_[name] = std::move(ih);
+    tab.indexes.push_back(std::move(index));
+    for (const auto &col : col_names) tab.get_col(col)->index = true;
+    flush_meta();
 }
 
 /**
@@ -245,7 +283,19 @@ void SmManager::create_index(const std::string& tab_name, const std::vector<std:
  * @param {Context*} context
  */
 void SmManager::drop_index(const std::string& tab_name, const std::vector<std::string>& col_names, Context* context) {
-    
+    auto &tab = db_.get_table(tab_name);
+    auto index = tab.get_index_meta(col_names);
+    auto handle = ihs_.find(ix_manager_->get_index_name(tab_name, col_names));
+    if (handle != ihs_.end()) {
+        ix_manager_->close_index(handle->second.get());
+        ihs_.erase(handle);
+    }
+    ix_manager_->destroy_index(tab_name, col_names);
+    tab.indexes.erase(index);
+    for (auto &col : tab.cols) col.index = false;
+    for (const auto &remaining : tab.indexes)
+        for (const auto &col : remaining.cols) tab.get_col(col.name)->index = true;
+    flush_meta();
 }
 
 /**
@@ -255,5 +305,7 @@ void SmManager::drop_index(const std::string& tab_name, const std::vector<std::s
  * @param {Context*} context
  */
 void SmManager::drop_index(const std::string& tab_name, const std::vector<ColMeta>& cols, Context* context) {
-    
+    std::vector<std::string> names;
+    for (const auto &col : cols) names.push_back(col.name);
+    drop_index(tab_name, names, context);
 }

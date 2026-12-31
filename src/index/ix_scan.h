@@ -17,16 +17,27 @@ See the Mulan PSL v2 for more details. */
 
 // 用于遍历叶子结点
 // 用于直接遍历叶子结点，而不用findleafpage来得到叶子结点
-// TODO：对page遍历时，要加上读锁
+// Hold the tree latch while physical cursor positions are in use.
 class IxScan : public RecScan {
     const IxIndexHandle *ih_;
     Iid iid_;  // 初始为lower（用于遍历的指针）
     Iid end_;  // 初始为upper
-    BufferPoolManager *bpm_;
+    std::unique_lock<std::recursive_mutex> lock_;
 
    public:
-    IxScan(const IxIndexHandle *ih, const Iid &lower, const Iid &upper, BufferPoolManager *bpm)
-        : ih_(ih), iid_(lower), end_(upper), bpm_(bpm) {}
+    IxScan(const IxIndexHandle *ih, const Iid &lower, const Iid &upper, BufferPoolManager *)
+        : ih_(ih), iid_(lower), end_(upper), lock_(ih->root_latch_) {
+        if (is_end()) lock_.unlock();
+    }
+
+    // Resolve both endpoints under the same latch that protects traversal.
+    IxScan(const IxIndexHandle *ih, const char *lower_key, bool lower_exclusive,
+           const char *upper_key, bool upper_exclusive, BufferPoolManager * /*bpm*/)
+        : ih_(ih), lock_(ih->root_latch_) {
+        iid_ = ih->bound(lower_key, lower_exclusive);
+        end_ = ih->bound(upper_key, !upper_exclusive);
+        if (is_end()) lock_.unlock();
+    }
 
     void next() override;
 

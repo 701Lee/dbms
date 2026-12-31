@@ -10,8 +10,12 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <list>
 #include <mutex>
 #include <condition_variable>
+#include <unordered_map>
+#include <vector>
+
 #include "transaction/transaction.h"
 
 static const std::string GroupLockModeStr[10] = {"NON_LOCK", "IS", "IX", "S", "X", "SIX"};
@@ -20,7 +24,7 @@ class LockManager {
     /* 加锁类型，包括共享锁、排他锁、意向共享锁、意向排他锁、SIX（意向排他锁+共享锁） */
     enum class LockMode { SHARED, EXLUCSIVE, INTENTION_SHARED, INTENTION_EXCLUSIVE, S_IX };
 
-    /* 用于标识加锁队列中排他性最强的锁类型，例如加锁队列中有SHARED和EXLUSIVE两个加锁操作，则该队列的锁模式为X */
+    /* 用于标识加锁队列中排他性最强的锁类型 */
     enum class GroupLockMode { NON_LOCK, IS, IX, S, X, SIX};
 
     /* 事务的加锁申请 */
@@ -38,9 +42,11 @@ class LockManager {
     class LockRequestQueue {
     public:
         std::list<LockRequest> request_queue_;  // 加锁队列
-        std::condition_variable cv_;            // 条件变量，用于唤醒正在等待加锁的申请，在no-wait策略下无需使用
+        std::condition_variable cv_;            // 条件变量（no-wait策略下不使用）
         GroupLockMode group_lock_mode_ = GroupLockMode::NON_LOCK;   // 加锁队列的锁模式
     };
+
+    bool acquire(Transaction* txn, const LockDataId& data_id, LockMode mode);
 
 public:
     LockManager() {}

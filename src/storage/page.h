@@ -16,12 +16,12 @@ See the Mulan PSL v2 for more details. */
  * @description: 存储层每个Page的id的声明
  */
 struct PageId {
-    int fd;  //  Page所在的磁盘文件开启后的文件描述符, 来定位打开的文件在内存中的位置
+    int fd = -1;  //  Page所在的磁盘文件开启后的文件描述符, 来定位打开的文件在内存中的位置
     page_id_t page_no = INVALID_PAGE_ID;
 
     friend bool operator==(const PageId &x, const PageId &y) { return x.fd == y.fd && x.page_no == y.page_no; }
     bool operator<(const PageId& x) const {
-        if(fd < x.fd) return true;
+        if (fd != x.fd) return fd < x.fd;
         return page_no < x.page_no;
     }
 
@@ -30,7 +30,7 @@ struct PageId {
     }
 
     inline int64_t Get() const {
-        return (static_cast<int64_t>(fd << 16) | page_no);
+        return (static_cast<int64_t>(fd) * (1LL << 32) + static_cast<uint32_t>(page_no));
     }
 };
 

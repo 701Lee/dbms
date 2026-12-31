@@ -79,6 +79,8 @@ class SeqScanExecutor : public AbstractExecutor {
     }
 
     void beginTuple() override {
+        if (context_ && context_->lock_mgr_ && context_->txn_)
+            context_->lock_mgr_->lock_shared_on_table(context_->txn_, fh_->GetFd());
         for (scan_ = std::make_unique<RmScan>(fh_); !scan_->is_end(); scan_->next()) {
             // 检查当前记录是否满足条件 1.条件为空 2.满足fed_中的条件
             rid_ = scan_->rid();

@@ -10,23 +10,29 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <memory>
+#include <mutex>
 #include "ix_defs.h"
 #include "transaction/transaction.h"
 
 enum class Operation { FIND = 0, INSERT, DELETE };  // 三种操作：查找、插入、删除
 
-static const bool binary_search = false;
+
 
 inline int ix_compare(const char *a, const char *b, ColType type, int col_len) {
     switch (type) {
         case TYPE_INT: {
-            int ia = *(int *)a;
-            int ib = *(int *)b;
+            int ia;
+            memcpy(&ia, a, sizeof(ia));
+            int ib;
+            memcpy(&ib, b, sizeof(ib));
             return (ia < ib) ? -1 : ((ia > ib) ? 1 : 0);
         }
         case TYPE_FLOAT: {
-            float fa = *(float *)a;
-            float fb = *(float *)b;
+            float fa;
+            memcpy(&fa, a, sizeof(fa));
+            float fb;
+            memcpy(&fb, b, sizeof(fb));
             return (fa < fb) ? -1 : ((fa > fb) ? 1 : 0);
         }
         case TYPE_STRING:
@@ -62,6 +68,11 @@ class IxNodeHandle {
     IxNodeHandle() = default;
 
     IxNodeHandle(const IxFileHdr *file_hdr_, Page *page_) : file_hdr(file_hdr_), page(page_) {
+        // Page data follows PageId. The key area includes padding for the RID array.
+        if (reinterpret_cast<uintptr_t>(page->get_data()) % alignof(IxPageHdr) ||
+            reinterpret_cast<uintptr_t>(page->get_data() + sizeof(IxPageHdr) + file_hdr->keys_size_) % alignof(Rid)) {
+            throw InternalError("Misaligned index page layout");
+        }
         page_hdr = reinterpret_cast<IxPageHdr *>(page->get_data());
         keys = page->get_data() + sizeof(IxPageHdr);
         rids = reinterpret_cast<Rid *>(keys + file_hdr->keys_size_);
@@ -75,7 +86,11 @@ class IxNodeHandle {
 
     int get_min_size() { return get_max_size() / 2; }
 
-    int key_at(int i) { return *(int *)get_key(i); }
+    int key_at(int i) {
+        int value;
+        memcpy(&value, get_key(i), sizeof(value));
+        return value;
+    }
 
     /* 得到第i个孩子结点的page_no */
     page_id_t value_at(int i) { return get_rid(i)->page_no; }
@@ -107,6 +122,8 @@ class IxNodeHandle {
     void set_key(int key_idx, const char *key) { memcpy(keys + key_idx * file_hdr->col_tot_len_, key, file_hdr->col_tot_len_); }
 
     void set_rid(int rid_idx, const Rid &rid) { rids[rid_idx] = rid; }
+
+    int bound(const char *target, bool upper) const;
 
     int lower_bound(const char *target) const;
 
@@ -167,10 +184,25 @@ class IxIndexHandle {
     BufferPoolManager *buffer_pool_manager_;
     int fd_;                                    // 存储B+树的文件
     IxFileHdr* file_hdr_;                       // 存了root_page，但其初始化为2（第0页存FILE_HDR_PAGE，第1页存LEAF_HEADER_PAGE）
-    std::mutex root_latch_;
+    mutable std::recursive_mutex root_latch_;
+    struct Unpin {
+        BufferPoolManager *pool;
+        bool dirty;
+        void operator()(IxNodeHandle *node) const {
+            pool->unpin_page(node->get_page_id(), dirty);
+            delete node;
+        }
+    };
+    using Guard = std::unique_ptr<IxNodeHandle, Unpin>;
+    Guard guard(IxNodeHandle *node, bool dirty = false) const {
+        return Guard(node, Unpin{buffer_pool_manager_, dirty});
+    }
+    Iid bound(const char *key, bool upper) const;
 
    public:
     IxIndexHandle(DiskManager *disk_manager, BufferPoolManager *buffer_pool_manager, int fd);
+
+    ~IxIndexHandle() { delete file_hdr_; }
 
     // for search
     bool get_value(const char *key, std::vector<Rid> *result, Transaction *transaction);
@@ -218,8 +250,6 @@ class IxIndexHandle {
 
     // for maintain data structure
     void maintain_parent(IxNodeHandle *node);
-
-    void erase_leaf(IxNodeHandle *leaf);
 
     void release_node_handle(IxNodeHandle &node);
 

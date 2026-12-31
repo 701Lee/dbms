@@ -22,16 +22,39 @@ See the Mulan PSL v2 for more details. */
 #include "index/ix.h"
 #include "record_printer.h"
 
-// 目前的索引匹配规则为：完全匹配索引字段，且全部为单点查询，不会自动调整where条件的顺序
+// 选择可用于扫描的索引：索引首列必须被“列 op 常量”条件约束，
+// 优先选择等值前缀更长的索引。范围条件由 IndexScanExecutor 生成上下界。
 bool Planner::get_index_cols(std::string tab_name, std::vector<Condition> curr_conds, std::vector<std::string>& index_col_names) {
     index_col_names.clear();
-    for(auto& cond: curr_conds) {
-        if(cond.is_rhs_val && cond.op == OP_EQ && cond.lhs_col.tab_name.compare(tab_name) == 0)
-            index_col_names.push_back(cond.lhs_col.col_name);
-    }
     TabMeta& tab = sm_manager_->db_.get_table(tab_name);
-    if(tab.is_index(index_col_names)) return true;
-    return false;
+    const IndexMeta* best = nullptr;
+    int best_score = 0;
+    auto has_cond = [&](const ColMeta& col, bool eq_only) {
+        for (auto& cond : curr_conds) {
+            if (!cond.is_rhs_val) continue;
+            if (cond.lhs_col.tab_name != tab_name) continue;
+            if (cond.lhs_col.col_name != col.name) continue;
+            if (eq_only && cond.op != OP_EQ) continue;
+            return true;
+        }
+        return false;
+    };
+    for (auto& idx : tab.indexes) {
+        if (idx.cols.empty()) continue;
+        if (!has_cond(idx.cols[0], false)) continue;
+        int score = 1;
+        for (auto& col : idx.cols) {
+            if (has_cond(col, true)) score += 2;
+            else break;
+        }
+        if (best == nullptr || score > best_score) {
+            best = &idx;
+            best_score = score;
+        }
+    }
+    if (best == nullptr) return false;
+    for (auto& col : best->cols) index_col_names.push_back(col.name);
+    return true;
 }
 
 /**

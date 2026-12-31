@@ -46,6 +46,13 @@ struct IndexMeta {
     int col_num;                    // 索引字段数量
     std::vector<ColMeta> cols;      // 索引包含的字段
 
+    std::string make_key(const char *record) const {
+        std::string key;
+        key.reserve(col_tot_len);
+        for (const auto &col : cols) key.append(record + col.offset, col.len);
+        return key;
+    }
+
     friend std::ostream &operator<<(std::ostream &os, const IndexMeta &index) {
         os << index.tab_name << " " << index.col_tot_len << " " << index.col_num;
         for(auto& col: index.cols) {
@@ -72,11 +79,6 @@ struct TabMeta {
     std::vector<IndexMeta> indexes;     // 表上建立的索引
 
     TabMeta(){}
-
-    TabMeta(const TabMeta &other) {
-        name = other.name;
-        for(auto col : other.cols) cols.push_back(col);
-    }
 
     /* 判断当前表中是否存在名为col_name的字段 */
     bool is_col(const std::string &col_name) const {

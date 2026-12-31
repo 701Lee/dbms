@@ -44,7 +44,7 @@ void BufferPoolManager::update_page(Page *page, PageId new_page_id, frame_id_t n
         page->is_dirty_ = false;
     }
     PageId old_pageId = page->id_;
-    if (page_table_.count(old_pageId)) {
+    if (old_pageId.page_no != INVALID_PAGE_ID && page_table_.count(old_pageId)) {
         page_table_.erase(old_pageId);
     }
     page_table_[new_page_id] = new_frame_id;
@@ -193,7 +193,9 @@ bool BufferPoolManager::delete_page(PageId page_id) {
         page->is_dirty_ = false;
     }
     
+    replacer_->pin(frame_id);
     page_table_.erase(page_id);
+    page->id_ = PageId{};
     page->reset_memory();
     free_list_.push_back(frame_id);
     return true;

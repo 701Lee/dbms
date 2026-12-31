@@ -88,50 +88,35 @@ public:
         assert(offset == tot_len_);
     }
 
-    void deserialize(char* src) {
+    void deserialize(const char *src) {
         int offset = 0;
-        tot_len_ = *reinterpret_cast<const int*>(src + offset);
-        offset += sizeof(int);
-        first_free_page_no_ = *reinterpret_cast<const page_id_t*>(src + offset);
-        offset += sizeof(int);
-        num_pages_ = *reinterpret_cast<const int*>(src + offset);
-        offset += sizeof(int);
-        root_page_ = *reinterpret_cast<const page_id_t*>(src + offset);
-        offset += sizeof(page_id_t);
-        col_num_ = *reinterpret_cast<const int*>(src + offset);
-        offset += sizeof(int);
-        std::cout << col_num_ << "\n";
-        for(int i = 0; i < col_num_; ++i) {
-            // col_types_[i] = *reinterpret_cast<const ColType*>(src + offset);
-            ColType type = *reinterpret_cast<const ColType*>(src + offset);
-            offset += sizeof(ColType);
-            col_types_.push_back(type);
-        }
-        for(int i = 0; i < col_num_; ++i) {
-            // col_lens_[i] = *reinterpret_cast<const int*>(src + offset);
-            int len = *reinterpret_cast<const int*>(src + offset);
-            offset += sizeof(int);
-            col_lens_.push_back(len);
-        }
-        col_tot_len_ = *reinterpret_cast<const int*>(src + offset);
-        offset += sizeof(int);
-        btree_order_ = *reinterpret_cast<const int*>(src + offset);
-        offset += sizeof(int);
-        keys_size_ = *reinterpret_cast<const int*>(src + offset);
-        offset += sizeof(int);
-        first_leaf_ = *reinterpret_cast<const page_id_t*>(src+ offset);
-        offset += sizeof(page_id_t);
-        last_leaf_ = *reinterpret_cast<const page_id_t*>(src + offset);
-        offset += sizeof(page_id_t);
+        auto read = [&](auto &field) {
+            memcpy(&field, src + offset, sizeof(field));
+            offset += sizeof(field);
+        };
+        read(tot_len_);
+        read(first_free_page_no_);
+        read(num_pages_);
+        read(root_page_);
+        read(col_num_);
+        col_types_.resize(col_num_);
+        col_lens_.resize(col_num_);
+        for (auto &type : col_types_) read(type);
+        for (auto &len : col_lens_) read(len);
+        read(col_tot_len_);
+        read(btree_order_);
+        read(keys_size_);
+        read(first_leaf_);
+        read(last_leaf_);
         assert(offset == tot_len_);
     }
 };
 
 class IxPageHdr {
 public:
-    page_id_t next_free_page_no;    // unused
+    page_id_t next_free_page_no;    // 链接已回收的页面
     page_id_t parent;               // 父亲节点所在页面的叶号
-    int num_key;                    // # current keys (always equals to #child - 1) 已插入的keys数量，key_idx∈[0,num_key)
+    int num_key;                    // 内部节点每个孩子对应一个最小键 已插入的keys数量，key_idx∈[0,num_key)
     bool is_leaf;                   // 是否为叶节点
     page_id_t prev_leaf;            // previous leaf node's page_no, effective only when is_leaf is true
     page_id_t next_leaf;            // next leaf node's page_no, effective only when is_leaf is true

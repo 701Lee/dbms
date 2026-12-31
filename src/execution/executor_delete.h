@@ -3,14 +3,13 @@ RMDB is licensed under Mulan PSL v2.
 You can use this software according to the terms and conditions of the Mulan PSL v2.
 You may obtain a copy of Mulan PSL v2 at:
         http://license.coscl.org.cn/MulanPSL2
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+THIS SOFTWARE IS PROVIDED ON AN \"AS IS\" BASIS, WITHOUT WARRANTIES OF ANY KIND,
 EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details. */
 
 #pragma once
-#include "execution_defs.h"
-#include "execution_manager.h"
+
 #include "executor_abstract.h"
 #include "index/ix.h"
 #include "system/sm.h"
@@ -25,7 +24,8 @@ class DeleteExecutor : public AbstractExecutor {
     SmManager *sm_manager_;
 
    public:
-    DeleteExecutor(SmManager *sm_manager, const std::string &tab_name, std::vector<Condition> conds, std::vector<Rid> rids, Context *context) {
+    DeleteExecutor(SmManager *sm_manager, const std::string &tab_name, std::vector<Condition> conds,
+                   std::vector<Rid> rids, Context *context) {
         sm_manager_ = sm_manager;
         tab_name_ = tab_name;
         tab_ = sm_manager_->db_.get_table(tab_name);
@@ -34,17 +34,26 @@ class DeleteExecutor : public AbstractExecutor {
         rids_ = rids;
         context_ = context;
     }
-    /*
-        这里的beginTuple和nextTuple都是用来遍历所有的记录的,核心思想是找到满足条件的rid,并记录在数组中
-        然后调用Next()函数，调用RmFileHandle的deleteRocord删除指定位置上的记录
-    */
 
     std::unique_ptr<RmRecord> Next() override {
-        // 这里先只删除记录
+        if (context_ && context_->lock_mgr_ && context_->txn_)
+            context_->lock_mgr_->lock_IX_on_table(context_->txn_, fh_->GetFd());
         for (auto rid : rids_) {
+            auto record = fh_->get_record(rid, context_);
+            if (context_ && context_->lock_mgr_ && context_->txn_)
+                context_->lock_mgr_->lock_exclusive_on_record(context_->txn_, rid, fh_->GetFd());
+            if (context_ && context_->txn_) {
+                context_->txn_->append_write_record(new WriteRecord(WType::DELETE_TUPLE, tab_name_, rid, *record));
+            }
+            // Remove index entries before deleting the record.
+            for (auto &index : tab_.indexes) {
+                auto name = sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols);
+                auto *ih = sm_manager_->ihs_.at(name).get();
+                std::string key = index.make_key(record->data);
+                ih->delete_entry(key.data(), context_ ? context_->txn_ : nullptr);
+            }
             fh_->delete_record(rid, context_);
         }
-        /* 这里还需要删除对应的索引文件,后面需要添加 */
         return nullptr;
     }
 

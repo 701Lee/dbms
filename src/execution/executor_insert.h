@@ -3,14 +3,13 @@ RMDB is licensed under Mulan PSL v2.
 You can use this software according to the terms and conditions of the Mulan PSL v2.
 You may obtain a copy of Mulan PSL v2 at:
         http://license.coscl.org.cn/MulanPSL2
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+THIS SOFTWARE IS PROVIDED ON AN \"AS IS\" BASIS, WITHOUT WARRANTIES OF ANY KIND,
 EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details. */
 
 #pragma once
-#include "execution_defs.h"
-#include "execution_manager.h"
+
 #include "executor_abstract.h"
 #include "index/ix.h"
 #include "system/sm.h"
@@ -23,6 +22,11 @@ class InsertExecutor : public AbstractExecutor {
     std::string tab_name_;          // 表名称
     Rid rid_;                       // 插入的位置，由于系统默认插入时不指定位置，因此当前rid_在插入后才赋值
     SmManager *sm_manager_;
+
+    IxIndexHandle *index_handle(const IndexMeta &index) {
+        auto name = sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols);
+        return sm_manager_->ihs_.at(name).get();
+    }
 
    public:
     InsertExecutor(SmManager *sm_manager, const std::string &tab_name, std::vector<Value> values, Context *context) {
@@ -39,7 +43,6 @@ class InsertExecutor : public AbstractExecutor {
         context_ = context;
     };
 
-    /* 注意,这里虽然具有返回值,但是并没有对返回值的操作,所以这里返回的是nullptr */
     std::unique_ptr<RmRecord> Next() override {
         // Make record buffer
         RmRecord rec(fh_->get_file_hdr().record_size);
@@ -52,22 +55,39 @@ class InsertExecutor : public AbstractExecutor {
             val.init_raw(col.len);
             memcpy(rec.data + col.offset, val.raw->data, col.len);
         }
-        // Insert into record file
-        rid_ = fh_->insert_record(rec.data, context_);      // 主干,用来插入一条新的记录
-        // Insert into index
-        for(size_t i = 0; i < tab_.indexes.size(); ++i) {
-            auto& index = tab_.indexes[i];
-            auto ih = sm_manager_->ihs_.at(sm_manager_->get_ix_manager()->get_index_name(tab_name_, index.cols)).get();
-            char* key = new char[index.col_tot_len];
-            int offset = 0;
-            for(size_t i = 0; i < (size_t)index.col_num; ++i) {
-                memcpy(key + offset, rec.data + index.cols[i].offset, index.cols[i].len);
-                offset += index.cols[i].len;
+
+        auto txn = context_ ? context_->txn_ : nullptr;
+        std::vector<std::pair<IxIndexHandle *, std::string>> entries;
+        for (const auto &index : tab_.indexes) {
+            auto *ih = index_handle(index);
+            auto key = index.make_key(rec.data);
+            std::vector<Rid> result;
+            if (ih->get_value(key.data(), &result, txn))
+                throw RMDBError("Duplicate key for unique index");
+            entries.emplace_back(ih, std::move(key));
+        }
+
+        rid_ = fh_->insert_record(rec.data, context_);
+        size_t inserted = 0;
+        try {
+            for (const auto &[ih, key] : entries) {
+                if (ih->insert_entry(key.data(), rid_, txn) < 0)
+                    throw RMDBError("Duplicate key for unique index");
+                ++inserted;
             }
-            ih->insert_entry(key, rid_, context_->txn_);
+        } catch (...) {
+            // A concurrent insert may have claimed a key since the pre-check.
+            while (inserted) {
+                auto &[ih, key] = entries[--inserted];
+                ih->delete_entry(key.data(), txn);
+            }
+            fh_->delete_record(rid_, context_);
+            throw;
+        }
+        if (context_ && context_->txn_) {
+            context_->txn_->append_write_record(new WriteRecord(WType::INSERT_TUPLE, tab_name_, rid_));
         }
         return nullptr;
-        // return std::make_unique<RmRecord>(rec);
     }
     Rid &rid() override { return rid_; }
 
