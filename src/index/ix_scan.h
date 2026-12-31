@@ -34,6 +34,13 @@ class IxScan : public RecScan {
     IxScan(const IxIndexHandle *ih, const char *lower_key, bool lower_exclusive,
            const char *upper_key, bool upper_exclusive, BufferPoolManager * /*bpm*/)
         : ih_(ih), lock_(ih->root_latch_) {
+        const auto &header = *ih_->file_hdr_;
+        int cmp = ix_compare(lower_key, upper_key, header.col_types_, header.col_lens_);
+        if (cmp > 0 || (cmp == 0 && (lower_exclusive || upper_exclusive))) {
+            iid_ = end_ = ih_->leaf_end();
+            lock_.unlock();
+            return;
+        }
         iid_ = ih->bound(lower_key, lower_exclusive);
         end_ = ih->bound(upper_key, !upper_exclusive);
         if (is_end()) lock_.unlock();

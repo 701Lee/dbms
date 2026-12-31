@@ -1430,7 +1430,7 @@ TEST_F(IxExtraRegressionTest, KeyScanCompositeInclusivity) {
     std::vector<Entry> entries;
     int idx = 0;
     for (int32_t i : {-1, 0, 1, 2}) {
-        for (const std::string &st : {"", "a", "ab"}) {
+        for (const char *st : {"", "a", "ab"}) {
             for (float f : {-1.0f, 0.0f, 2.0f}) {
                 entries.push_back(Entry{i, st, f, Rid{idx % 11, 9100 + idx}});
                 ++idx;
