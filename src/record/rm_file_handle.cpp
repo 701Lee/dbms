@@ -53,6 +53,7 @@ Rid RmFileHandle::insert_record(char *buf, Context *context) {
         page.page_hdr->next_free_page_no = RM_NO_PAGE;
     }
     pin.dirty = true;
+    persist_file_hdr();
     return {pin.id.page_no, slot};
 }
 
@@ -87,6 +88,7 @@ void RmFileHandle::insert_record(const Rid &rid, char *buf) {
     }
     memcpy(page.get_slot(rid.slot_no), buf, file_hdr_.record_size);
     pin.dirty = true;
+    persist_file_hdr();
 }
 
 void RmFileHandle::delete_record(const Rid &rid, Context *context) {
@@ -99,6 +101,7 @@ void RmFileHandle::delete_record(const Rid &rid, Context *context) {
     if (page.page_hdr->num_records-- == file_hdr_.num_records_per_page)
         release_page_handle(page);
     pin.dirty = true;
+    persist_file_hdr();
 }
 
 void RmFileHandle::update_record(const Rid &rid, char *buf, Context *context) {
@@ -109,6 +112,47 @@ void RmFileHandle::update_record(const Rid &rid, char *buf, Context *context) {
     check_slot(page, rid);
     memcpy(page.get_slot(rid.slot_no), buf, file_hdr_.record_size);
     pin.dirty = true;
+}
+
+void RmFileHandle::recovery_restore_record(const Rid &rid, const char *buf) {
+    auto page = fetch_page_handle(rid.page_no);
+    Pin pin{buffer_pool_manager_, page.page->get_page_id()};
+    check_slot(page, rid, false);
+    if (!Bitmap::is_set(page.bitmap, rid.slot_no)) {
+        Bitmap::set(page.bitmap, rid.slot_no);
+        page.page_hdr->num_records++;
+    }
+    memcpy(page.get_slot(rid.slot_no), buf, file_hdr_.record_size);
+    pin.dirty = true;
+}
+
+void RmFileHandle::recovery_delete_record(const Rid &rid) {
+    if (rid.slot_no < 0 || rid.slot_no >= file_hdr_.num_records_per_page) return;
+    if (rid.page_no < RM_FIRST_RECORD_PAGE || rid.page_no >= file_hdr_.num_pages) return;
+    auto page = fetch_page_handle(rid.page_no);
+    Pin pin{buffer_pool_manager_, page.page->get_page_id()};
+    if (!Bitmap::is_set(page.bitmap, rid.slot_no)) return;
+    Bitmap::reset(page.bitmap, rid.slot_no);
+    if (page.page_hdr->num_records > 0) page.page_hdr->num_records--;
+    page.page_hdr->next_free_page_no = RM_NO_PAGE;
+    pin.dirty = true;
+}
+
+void RmFileHandle::rebuild_free_list() {
+    int prev = RM_NO_PAGE;
+    for (int p = RM_FIRST_RECORD_PAGE; p < file_hdr_.num_pages; ++p) {
+        auto page = fetch_page_handle(p);
+        Pin pin{buffer_pool_manager_, page.page->get_page_id()};
+        if (page.page_hdr->num_records < file_hdr_.num_records_per_page) {
+            page.page_hdr->next_free_page_no = prev;
+            prev = p;
+        } else {
+            page.page_hdr->next_free_page_no = RM_NO_PAGE;
+        }
+        pin.dirty = true;
+    }
+    file_hdr_.first_free_page_no = prev;
+    persist_file_hdr();
 }
 
 RmPageHandle RmFileHandle::fetch_page_handle(int page_no) const {
@@ -145,6 +189,7 @@ RmPageHandle RmFileHandle::create_new_page_handle() {
 
     file_hdr_.num_pages++;
     file_hdr_.first_free_page_no = page->get_page_id().page_no;
+    persist_file_hdr();
 
     return new_page_handle;
 }

@@ -109,6 +109,15 @@ class UpdateExecutor : public AbstractExecutor {
             if (context_ && context_->txn_) {
                 context_->txn_->append_write_record(
                     new WriteRecord(WType::UPDATE_TUPLE, tab_name_, rids_[i], *old_record));
+                if (context_->log_mgr_) {
+                    auto* lr = new UpdateLogRecord(context_->txn_->get_transaction_id(), *old_record,
+                                                   *new_records[i], rids_[i], tab_name_);
+                    lr->prev_lsn_ = context_->txn_->get_prev_lsn();
+                    lsn_t lsn = context_->log_mgr_->add_log_to_buffer(lr);
+                    context_->txn_->set_prev_lsn(lsn);
+                    context_->log_mgr_->flush_log_to_disk();
+                    delete lr;
+                }
             }
             for (size_t k = 0; k < tab_.indexes.size(); k++) {
                 std::string ok = tab_.indexes[k].make_key(old_record->data);

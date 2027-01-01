@@ -34,11 +34,7 @@ void DiskManager::write_page(int fd, page_id_t page_no, const char *data, int nu
     // 注意write返回值与num_bytes不等时 throw InternalError("DiskManager::write_page Error");
     
     off_t seek_offset = static_cast<off_t> (page_no * PAGE_SIZE);
-    if (lseek(fd, seek_offset, SEEK_SET) == -1) {
-        throw UnixError();
-    }
-    
-    ssize_t write_byte = write(fd, data, num_bytes);
+    ssize_t write_byte = pwrite(fd, data, num_bytes, seek_offset);
     if (write_byte != num_bytes) {
         // 打印错误信息
         printf("文件: '%s'\n", fd2path_[fd].c_str());
@@ -62,11 +58,7 @@ void DiskManager::read_page(int fd, page_id_t page_no, char *data, int num_bytes
     // 注意read返回值与num_bytes不等时，throw InternalError("DiskManager::read_page Error");
 
     off_t seek_offset = static_cast<off_t> (page_no * PAGE_SIZE);
-    if (lseek(fd, seek_offset, SEEK_SET) == -1) {
-        throw UnixError();
-    }
-
-    ssize_t read_bytes = read(fd, data, num_bytes);
+    ssize_t read_bytes = pread(fd, data, num_bytes, seek_offset);
     if (read_bytes != num_bytes) {
         printf("file: '%s'\n", fd2path_[fd].c_str());
         printf("errno: %s", strerror(errno));

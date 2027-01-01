@@ -30,6 +30,12 @@ Transaction *TransactionManager::begin(Transaction *txn, LogManager *log_manager
         txn->set_state(TransactionState::GROWING);
         std::unique_lock<std::mutex> lock(latch_);
         txn_map[id] = txn;
+        if (log_manager != nullptr) {
+            auto* lr = new BeginLogRecord(id);
+            lsn_t lsn = log_manager->add_log_to_buffer(lr);
+            txn->set_prev_lsn(lsn);
+            delete lr;
+        }
     } else {
         std::unique_lock<std::mutex> lock(latch_);
         if (txn_map.find(txn->get_transaction_id()) == txn_map.end()) {
@@ -59,8 +65,14 @@ static void release_txn_resources(Transaction *txn, LockManager *lock_manager) {
  * @description: 事务的提交方法
  */
 void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
-    (void)log_manager;
     if (txn == nullptr) return;
+    if (log_manager != nullptr) {
+        auto* lr = new CommitLogRecord(txn->get_transaction_id(), txn->get_prev_lsn());
+        lsn_t lsn = log_manager->add_log_to_buffer(lr);
+        txn->set_prev_lsn(lsn);
+        log_manager->flush_log_to_disk();
+        delete lr;
+    }
     release_txn_resources(txn, lock_manager_);
     txn->set_state(TransactionState::COMMITTED);
 }
@@ -69,7 +81,6 @@ void TransactionManager::commit(Transaction *txn, LogManager *log_manager) {
  * @description: 事务的终止（回滚）方法
  */
 void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
-    (void)log_manager;
     if (txn == nullptr) return;
     auto writes = txn->get_write_set();
     // Undo in reverse order.
@@ -123,6 +134,13 @@ void TransactionManager::abort(Transaction *txn, LogManager *log_manager) {
             }
         }
         delete wr;
+    }
+    if (log_manager != nullptr) {
+        auto* lr = new AbortLogRecord(txn->get_transaction_id(), txn->get_prev_lsn());
+        lsn_t lsn = log_manager->add_log_to_buffer(lr);
+        txn->set_prev_lsn(lsn);
+        log_manager->flush_log_to_disk();
+        delete lr;
     }
     release_txn_resources(txn, lock_manager_);
     txn->set_state(TransactionState::ABORTED);

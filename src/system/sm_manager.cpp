@@ -128,6 +128,7 @@ void SmManager::close_db() {
     db_.tabs_.clear();
     fhs_.clear();
 
+    ::truncate(LOG_FILE_NAME.c_str(), 0);
     if (chdir("..") < 0) {
         throw UnixError();
     }

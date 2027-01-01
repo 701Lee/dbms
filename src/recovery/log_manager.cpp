@@ -9,20 +9,37 @@ MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details. */
 
 #include <cstring>
+#include <stdexcept>
 #include "log_manager.h"
 
 /**
  * @description: 添加日志记录到日志缓冲区中，并返回日志记录号
- * @param {LogRecord*} log_record 要写入缓冲区的日志记录
- * @return {lsn_t} 返回该日志的日志记录号
  */
 lsn_t LogManager::add_log_to_buffer(LogRecord* log_record) {
-        return 0;
+    std::scoped_lock lock(latch_);
+    lsn_t lsn = global_lsn_++;
+    log_record->lsn_ = lsn;
+    if (log_record->log_tot_len_ > static_cast<uint32_t>(LOG_BUFFER_SIZE)) {
+        throw std::runtime_error("Log record larger than log buffer");
+    }
+    if (log_buffer_.is_full(static_cast<int>(log_record->log_tot_len_))) {
+        if (log_buffer_.offset_ > 0) {
+            disk_manager_->write_log(log_buffer_.buffer_, log_buffer_.offset_);
+            log_buffer_.offset_ = 0;
+        }
+    }
+    log_record->serialize(log_buffer_.buffer_ + log_buffer_.offset_);
+    log_buffer_.offset_ += static_cast<int>(log_record->log_tot_len_);
+    return lsn;
 }
 
 /**
- * @description: 把日志缓冲区的内容刷到磁盘中，由于目前只设置了一个缓冲区，因此需要阻塞其他日志操作
+ * @description: 把日志缓冲区的内容刷到磁盘中
  */
 void LogManager::flush_log_to_disk() {
-
+    std::scoped_lock lock(latch_);
+    if (log_buffer_.offset_ > 0) {
+        disk_manager_->write_log(log_buffer_.buffer_, log_buffer_.offset_);
+        log_buffer_.offset_ = 0;
+    }
 }

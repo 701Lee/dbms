@@ -64,6 +64,9 @@ class RmFileHandle {
 
     RmFileHdr get_file_hdr() { return file_hdr_; }
     int GetFd() { return fd_; }
+    void persist_file_hdr() {
+        disk_manager_->write_page(fd_, RM_FILE_HDR_PAGE, (char *)&file_hdr_, sizeof(file_hdr_));
+    }
 
     /* 判断指定位置上是否已经存在一条记录，通过Bitmap来判断 */
     bool is_record(const Rid &rid) const {
@@ -83,6 +86,11 @@ class RmFileHandle {
     void delete_record(const Rid &rid, Context *context);
 
     void update_record(const Rid &rid, char *buf, Context *context);
+
+    // Recovery helpers: manipulate records without free-list bookkeeping or locking.
+    void recovery_restore_record(const Rid &rid, const char *buf);
+    void recovery_delete_record(const Rid &rid);
+    void rebuild_free_list();
 
     // 辅助函数
     RmPageHandle create_new_page_handle();

@@ -44,6 +44,14 @@ class DeleteExecutor : public AbstractExecutor {
                 context_->lock_mgr_->lock_exclusive_on_record(context_->txn_, rid, fh_->GetFd());
             if (context_ && context_->txn_) {
                 context_->txn_->append_write_record(new WriteRecord(WType::DELETE_TUPLE, tab_name_, rid, *record));
+                if (context_->log_mgr_) {
+                    auto* lr = new DeleteLogRecord(context_->txn_->get_transaction_id(), *record, rid, tab_name_);
+                    lr->prev_lsn_ = context_->txn_->get_prev_lsn();
+                    lsn_t lsn = context_->log_mgr_->add_log_to_buffer(lr);
+                    context_->txn_->set_prev_lsn(lsn);
+                    context_->log_mgr_->flush_log_to_disk();
+                    delete lr;
+                }
             }
             // Remove index entries before deleting the record.
             for (auto &index : tab_.indexes) {
